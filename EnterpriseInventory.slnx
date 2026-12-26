@@ -1,0 +1,9 @@
+<Solution>
+  <Folder Name="/Solution Items/" />
+  <Folder Name="/src/">
+    <Project Path="Inventory/Inventory.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="Inventory.Api.Tests/Inventory.Api.Tests.csproj" />
+  </Folder>
+</Solution>
