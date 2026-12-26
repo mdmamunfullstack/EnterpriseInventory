@@ -46,10 +46,10 @@ public sealed class ProductsController(
         return product is null ? NotFound() : Ok(product);
     }
 
-    [HttpDelete("{id:int}")]
-    public async Task<IActionResult> Delete(int id, CancellationToken cancellationToken)
-    {
-        var deleted = await deleteProduct.HandleAsync(new DeleteProductCommand(id), cancellationToken);
-        return deleted ? NoContent() : NotFound();
-    }
+    //[HttpDelete("{id:int}")]
+    //public async Task<IActionResult> Delete(int id, CancellationToken cancellationToken)
+    //{
+    //    var deleted = await deleteProduct.HandleAsync(new DeleteProductCommand(id), cancellationToken);
+    //    return deleted ? NoContent() : NotFound();
+    //}
 }
