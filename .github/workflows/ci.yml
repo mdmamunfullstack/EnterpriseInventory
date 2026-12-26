@@ -1,0 +1,43 @@
+name: Inventory API CI
+
+on:
+  pull_request:
+    branches: [main, develop, master]
+  push:
+    branches: [main, develop, master]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-test:
+    name: Build, Test and Analyze
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v7
+
+      - name: Setup .NET 10
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Restore dependencies
+        run: dotnet restore EnterpriseInventory.slnx
+
+      - name: Build application
+        run: dotnet build EnterpriseInventory.slnx --configuration Release --no-restore
+
+      - name: Run tests
+        run: dotnet test EnterpriseInventory.slnx --configuration Release --no-build --collect:"XPlat Code Coverage"
+
+      - name: Check vulnerable dependencies
+        run: dotnet list EnterpriseInventory.slnx package --vulnerable --include-transitive
+
+      - name: Build Docker image
+        run: docker build -f Inventory/Dockerfile -t inventory-api:ci .

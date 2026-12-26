@@ -1,0 +1,123 @@
+name: Deploy Inventory API
+
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: Deployment environment
+        type: choice
+        required: true
+        options:
+          - development
+          - qa
+          - uat
+          - staging
+          - production
+      image_tag:
+        description: Immutable SHA image tag produced by the publish workflow (for example, sha-abcdef0)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  packages: read
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment:
+      name: ${{ inputs.environment }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Configure SSH
+        env:
+          SSH_PRIVATE_KEY: ${{ secrets.DEPLOY_SSH_PRIVATE_KEY }}
+          SSH_KNOWN_HOSTS: ${{ secrets.DEPLOY_SSH_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          : "${SSH_PRIVATE_KEY:?Configure DEPLOY_SSH_PRIVATE_KEY in the selected GitHub environment}"
+          : "${SSH_KNOWN_HOSTS:?Configure DEPLOY_SSH_KNOWN_HOSTS in the selected GitHub environment}"
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
+          printf '%s\n' "$SSH_PRIVATE_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          printf '%s\n' "$SSH_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          chmod 644 ~/.ssh/known_hosts
+
+      - name: Copy Compose configuration
+        env:
+          HOST: ${{ vars.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ vars.DEPLOY_USER }}
+          PATH_ON_HOST: ${{ vars.DEPLOY_PATH }}
+        run: |
+          set -euo pipefail
+          : "${HOST:?Configure DEPLOY_HOST in the selected GitHub environment}"
+          : "${DEPLOY_USER:?Configure DEPLOY_USER in the selected GitHub environment}"
+          : "${PATH_ON_HOST:?Configure DEPLOY_PATH in the selected GitHub environment}"
+          ssh -i ~/.ssh/deploy_key -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes \
+            "$DEPLOY_USER@$HOST" "mkdir -p '$PATH_ON_HOST'"
+          scp -i ~/.ssh/deploy_key -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes \
+            deploy/compose.prod.yaml \
+            "$DEPLOY_USER@$HOST:$PATH_ON_HOST/compose.prod.yaml"
+
+      - name: Deploy container
+        env:
+          HOST: ${{ vars.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ vars.DEPLOY_USER }}
+          PATH_ON_HOST: ${{ vars.DEPLOY_PATH }}
+          IMAGE_TAG: ${{ inputs.image_tag }}
+          GHCR_USER: ${{ github.actor }}
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ASPNETCORE_ENVIRONMENT: ${{ inputs.environment }}
+          DB_CONNECTION: ${{ secrets.INVENTORY_DB_CONNECTION_STRING }}
+        run: |
+          set -euo pipefail
+          : "${HOST:?DEPLOY_HOST is required}"
+          : "${DEPLOY_USER:?DEPLOY_USER is required}"
+          : "${PATH_ON_HOST:?DEPLOY_PATH is required}"
+          : "${IMAGE_TAG:?An immutable SHA image tag is required}"
+          : "${DB_CONNECTION:?Configure INVENTORY_DB_CONNECTION_STRING in the selected GitHub environment}"
+          if [[ ! "$IMAGE_TAG" =~ ^sha-[0-9a-f]{7,40}$ ]]; then
+            echo "image_tag must be a SHA tag such as sha-abcdef0" >&2
+            exit 1
+          fi
+
+          IMAGE="ghcr.io/$(printf '%s' "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]'):$IMAGE_TAG"
+
+          REMOTE_ENV=$(printf 'PATH_ON_HOST=%q IMAGE=%q GHCR_USER=%q GHCR_TOKEN=%q ASPNETCORE_ENVIRONMENT=%q INVENTORY_CONNECTION_STRING=%q' \
+            "$PATH_ON_HOST" "$IMAGE" "$GHCR_USER" "$GHCR_TOKEN" \
+            "$ASPNETCORE_ENVIRONMENT" "$DB_CONNECTION")
+
+          ssh -i ~/.ssh/deploy_key -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes \
+            "$DEPLOY_USER@$HOST" "$REMOTE_ENV bash -s" <<'REMOTE'
+          set -euo pipefail
+          cd "$PATH_ON_HOST"
+
+          printf '%s' "$GHCR_TOKEN" |
+            docker login ghcr.io -u "$GHCR_USER" --password-stdin
+
+          printf 'IMAGE=%s\nASPNETCORE_ENVIRONMENT=%s\nINVENTORY_CONNECTION_STRING=%s\n' \
+            "$IMAGE" "$ASPNETCORE_ENVIRONMENT" "$INVENTORY_CONNECTION_STRING" > .env
+          chmod 600 .env
+
+          docker compose -f compose.prod.yaml --env-file .env pull
+          docker compose -f compose.prod.yaml --env-file .env up -d --remove-orphans
+
+          for attempt in $(seq 1 30); do
+            if curl --fail --silent http://localhost:8080/health; then
+              echo "Deployment successful"
+              exit 0
+            fi
+            sleep 5
+          done
+
+          docker compose -f compose.prod.yaml --env-file .env logs --tail=100
+          exit 1
+          REMOTE
+
+      - name: Clean up SSH key
+        if: always()
+        run: rm -f ~/.ssh/deploy_key
