@@ -36,6 +36,17 @@ jobs:
       - name: Run tests
         run: dotnet test EnterpriseInventory.slnx --configuration Release --no-build --collect:"XPlat Code Coverage"
 
+      - name: Publish Inventory API
+        run: dotnet publish Inventory/Inventory.csproj --configuration Release --output ./publish --no-restore
+
+      - name: Upload Build Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: inventory-api-build
+          path: ./publish/
+          retention-days: 7
+          if-no-files-found: error
+
       - name: Check vulnerable dependencies
         run: dotnet list EnterpriseInventory.slnx package --vulnerable --include-transitive
 
